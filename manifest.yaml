@@ -1,0 +1,8 @@
+manifestVersion: 1
+name: "@keeb/grafana"
+version: "2026.02.27.1"
+description: "Grafana dashboard and alert management via API"
+models:
+  - grafana_instance.ts
+dependencies:
+  - "@keeb/ssh"
