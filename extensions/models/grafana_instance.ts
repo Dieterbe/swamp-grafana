@@ -1,20 +1,41 @@
 import { z } from "npm:zod@4";
-import { grafanaApiGet, grafanaApiPost, grafanaApiPut, grafanaApiPostFile } from "./lib/grafana.ts";
+import {
+  grafanaApiGet,
+  grafanaApiPost,
+  grafanaApiPostFile,
+  grafanaApiPut,
+} from "./lib/grafana.ts";
 
 const GlobalArgs = z.object({
-  sshHost: z.string().describe("SSH hostname/IP of the Grafana host"),
-  sshUser: z.string().default("keeb").describe("SSH user"),
+  grafanaUrl: z.string().describe(
+    "Grafana URL (e.g., http://grafana.treehouse.local)",
+  ),
+  apiKey: z.string().default("").describe(
+    "Grafana API key for authentication (optional)",
+  ),
 });
 
 const DiscoverArgs = z.object({});
 
 const PushDashboardArgs = z.object({
-  dashboardFile: z.string().default("").describe("Path to dashboard JSON relative to repo root"),
+  dashboardFile: z.string().default("").describe(
+    "Path to dashboard JSON relative to repo root",
+  ),
 });
 
 const ExportDashboardArgs = z.object({
-  dashboardUid: z.string().default("").describe("UID of the dashboard to export"),
-  outputFile: z.string().default("").describe("Output file path relative to repo root"),
+  dashboardUid: z.string().default("").describe(
+    "UID of the dashboard to export",
+  ),
+  outputFile: z.string().default("").describe(
+    "Output file path relative to repo root",
+  ),
+});
+
+const GetDashboardArgs = z.object({
+  dashboardUid: z.string().default("").describe(
+    "UID of the dashboard to fetch",
+  ),
 });
 
 const ConfigureContactPointArgs = z.object({
@@ -23,23 +44,33 @@ const ConfigureContactPointArgs = z.object({
 });
 
 const ConfigureNotificationPolicyArgs = z.object({
-  contactPointName: z.string().default("discord-alerts").describe("Contact point receiver name"),
+  contactPointName: z.string().default("discord-alerts").describe(
+    "Contact point receiver name",
+  ),
 });
 
 const PushAlertRuleArgs = z.object({
-  ruleFile: z.string().default("").describe("Path to alert rule JSON relative to repo root"),
+  ruleFile: z.string().default("").describe(
+    "Path to alert rule JSON relative to repo root",
+  ),
 });
 
 const CreateAnnotationArgs = z.object({
   tags: z.string().default("").describe("JSON array of annotation tags"),
   text: z.string().default("").describe("Annotation text"),
-  dashboardUid: z.string().default("").describe("Optional dashboard UID to scope annotation"),
+  dashboardUid: z.string().default("").describe(
+    "Optional dashboard UID to scope annotation",
+  ),
 });
 
 const QueryMetricsArgs = z.object({
   query: z.string().default("").describe("PromQL query string"),
-  start: z.string().default("").describe("Range start time (ISO8601 or relative like '24h')"),
-  end: z.string().default("").describe("Range end time (ISO8601, defaults to now)"),
+  start: z.string().default("").describe(
+    "Range start time (ISO8601 or relative like '24h')",
+  ),
+  end: z.string().default("").describe(
+    "Range end time (ISO8601, defaults to now)",
+  ),
   step: z.string().default("2m").describe("Query step interval"),
 });
 
@@ -54,6 +85,17 @@ const DashboardSchema = z.object({
   uid: z.string(),
   title: z.string(),
   action: z.string(),
+  timestamp: z.string(),
+});
+
+const DashboardContentSchema = z.object({
+  uid: z.string(),
+  title: z.string(),
+  description: z.string(),
+  tags: z.string(),
+  panels: z.string(),
+  templating: z.string(),
+  panelCount: z.number(),
   timestamp: z.string(),
 });
 
@@ -79,8 +121,8 @@ const QueryResultSchema = z.object({
 });
 
 export const model = {
-  type: "@user/grafana/instance",
-  version: "2026.02.20.1",
+  type: "@keeb/grafana/instance",
+  version: "2026.03.05.1",
   resources: {
     "instance": {
       description: "Grafana instance discovery result",
@@ -91,6 +133,13 @@ export const model = {
     "dashboard": {
       description: "Dashboard push/export result",
       schema: DashboardSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    "dashboardContent": {
+      description:
+        "Full dashboard content from Grafana (panels, variables, etc.)",
+      schema: DashboardContentSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -116,35 +165,63 @@ export const model = {
   globalArguments: GlobalArgs,
   methods: {
     discover: {
-      description: "Validate Grafana is running, list dashboards and datasources",
+      description:
+        "Validate Grafana is running, list dashboards and datasources",
       arguments: DiscoverArgs,
       execute: async (_args, context) => {
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
-        console.log(`[discover] Checking Grafana on ${sshHost}`);
+        console.log(`[discover] Checking Grafana on ${conn.grafanaUrl}`);
 
-        const health = await grafanaApiGet(sshHost, sshUser, "/api/health");
-        console.log(`[discover] Grafana version: ${health.version}, database: ${health.database}`);
+        const health = await grafanaApiGet(conn, "/api/health");
+        console.log(
+          `[discover] Grafana version: ${health.version}, database: ${health.database}`,
+        );
 
-        const dashboards = await grafanaApiGet(sshHost, sshUser, "/api/search?type=dash-db");
+        const dashboards = await grafanaApiGet(
+          conn,
+          "/api/search?type=dash-db",
+        );
         console.log(`[discover] Found ${dashboards.length} dashboards:`);
         for (const d of dashboards) {
           console.log(`  - ${d.title} (uid: ${d.uid})`);
         }
 
-        const datasources = await grafanaApiGet(sshHost, sshUser, "/api/datasources");
+        const datasources = await grafanaApiGet(conn, "/api/datasources");
         console.log(`[discover] Found ${datasources.length} datasources:`);
         for (const ds of datasources) {
           console.log(`  - ${ds.name} (type: ${ds.type})`);
         }
 
-        const handle = await context.writeResource("instance", "instance", {
-          grafanaVersion: health.version || "unknown",
-          dashboards: JSON.stringify(dashboards.map(d => ({ uid: d.uid, title: d.title }))),
-          datasources: JSON.stringify(datasources.map(ds => ({ name: ds.name, type: ds.type }))),
-          timestamp: new Date().toISOString(),
-        });
-        return { dataHandles: [handle] };
+        const handles = [];
+
+        const instanceHandle = await context.writeResource(
+          "instance",
+          "instance",
+          {
+            grafanaVersion: health.version || "unknown",
+            dashboards: JSON.stringify(
+              dashboards.map((d) => ({ uid: d.uid, title: d.title })),
+            ),
+            datasources: JSON.stringify(
+              datasources.map((ds) => ({ name: ds.name, type: ds.type })),
+            ),
+            timestamp: new Date().toISOString(),
+          },
+        );
+        handles.push(instanceHandle);
+
+        for (const d of dashboards) {
+          const dHandle = await context.writeResource("dashboard", d.uid, {
+            uid: d.uid,
+            title: d.title,
+            action: "discovered",
+            timestamp: new Date().toISOString(),
+          });
+          handles.push(dHandle);
+        }
+
+        return { dataHandles: handles };
       },
     },
 
@@ -154,7 +231,7 @@ export const model = {
       execute: async (args, context) => {
         const { dashboardFile } = args;
         if (!dashboardFile) throw new Error("dashboardFile is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
         const filePath = `${context.repoDir}/${dashboardFile}`;
         console.log(`[pushDashboard] Reading ${filePath}`);
@@ -167,22 +244,37 @@ export const model = {
         dashboardJson.id = null;
 
         // Write wrapped payload to a temp file
-        const payload = JSON.stringify({ dashboard: dashboardJson, overwrite: true });
+        const payload = JSON.stringify({
+          dashboard: dashboardJson,
+          overwrite: true,
+        });
         const tmpPath = `/tmp/grafana-dash-${Date.now()}.json`;
         // @ts-ignore - Deno API
         await Deno.writeTextFile(tmpPath, payload);
 
         try {
-          console.log(`[pushDashboard] Pushing '${dashboardJson.title}' (uid: ${dashboardJson.uid})`);
-          const result = await grafanaApiPostFile(sshHost, sshUser, "/api/dashboards/db", tmpPath);
-          console.log(`[pushDashboard] Result: status=${result.status}, uid=${result.uid}`);
+          console.log(
+            `[pushDashboard] Pushing '${dashboardJson.title}' (uid: ${dashboardJson.uid})`,
+          );
+          const result = await grafanaApiPostFile(
+            conn,
+            "/api/dashboards/db",
+            tmpPath,
+          );
+          console.log(
+            `[pushDashboard] Result: status=${result.status}, uid=${result.uid}`,
+          );
 
-          const handle = await context.writeResource("dashboard", dashboardJson.uid || "unknown", {
-            uid: result.uid || dashboardJson.uid || "unknown",
-            title: dashboardJson.title || "unknown",
-            action: result.status || "pushed",
-            timestamp: new Date().toISOString(),
-          });
+          const handle = await context.writeResource(
+            "dashboard",
+            dashboardJson.uid || "unknown",
+            {
+              uid: result.uid || dashboardJson.uid || "unknown",
+              title: dashboardJson.title || "unknown",
+              action: result.status || "pushed",
+              timestamp: new Date().toISOString(),
+            },
+          );
           return { dataHandles: [handle] };
         } finally {
           // @ts-ignore - Deno API
@@ -198,10 +290,13 @@ export const model = {
         const { dashboardUid, outputFile } = args;
         if (!dashboardUid) throw new Error("dashboardUid is required");
         if (!outputFile) throw new Error("outputFile is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
         console.log(`[exportDashboard] Exporting uid=${dashboardUid}`);
-        const result = await grafanaApiGet(sshHost, sshUser, `/api/dashboards/uid/${dashboardUid}`);
+        const result = await grafanaApiGet(
+          conn,
+          `/api/dashboards/uid/${dashboardUid}`,
+        );
 
         const dashboard = result.dashboard;
         if (!dashboard) throw new Error(`Dashboard ${dashboardUid} not found`);
@@ -209,8 +304,15 @@ export const model = {
         const outPath = `${context.repoDir}/${outputFile}`;
         console.log(`[exportDashboard] Writing to ${outPath}`);
         // @ts-ignore - Deno API
-        await Deno.writeTextFile(outPath, JSON.stringify(dashboard, null, 2) + "\n");
-        console.log(`[exportDashboard] Exported '${dashboard.title}' (${Object.keys(dashboard).length} top-level keys)`);
+        await Deno.writeTextFile(
+          outPath,
+          JSON.stringify(dashboard, null, 2) + "\n",
+        );
+        console.log(
+          `[exportDashboard] Exported '${dashboard.title}' (${
+            Object.keys(dashboard).length
+          } top-level keys)`,
+        );
 
         const handle = await context.writeResource("dashboard", dashboardUid, {
           uid: dashboardUid,
@@ -222,15 +324,69 @@ export const model = {
       },
     },
 
+    getDashboard: {
+      description:
+        "Fetch a dashboard from Grafana and store its full content (panels, variables, etc.)",
+      arguments: GetDashboardArgs,
+      execute: async (args, context) => {
+        const { dashboardUid } = args;
+        if (!dashboardUid) throw new Error("dashboardUid is required");
+        const conn = context.globalArgs;
+
+        console.log(`[getDashboard] Fetching dashboard uid=${dashboardUid}`);
+        const result = await grafanaApiGet(
+          conn,
+          `/api/dashboards/uid/${dashboardUid}`,
+        );
+
+        const dashboard = result.dashboard;
+        if (!dashboard) throw new Error(`Dashboard ${dashboardUid} not found`);
+
+        const panels = dashboard.panels || [];
+        const templating = dashboard.templating?.list || [];
+
+        console.log(`[getDashboard] Dashboard '${dashboard.title}'`);
+        console.log(`[getDashboard]   Panels: ${panels.length}`);
+        for (const p of panels) {
+          console.log(`    - [${p.type}] ${p.title || "(untitled)"}`);
+        }
+        if (templating.length > 0) {
+          console.log(`[getDashboard]   Variables: ${templating.length}`);
+          for (const v of templating) {
+            console.log(`    - ${v.name} (${v.type})`);
+          }
+        }
+
+        const handle = await context.writeResource(
+          "dashboardContent",
+          dashboardUid,
+          {
+            uid: dashboardUid,
+            title: dashboard.title || "unknown",
+            description: dashboard.description || "",
+            tags: JSON.stringify(dashboard.tags || []),
+            panels: JSON.stringify(panels),
+            templating: JSON.stringify(templating),
+            panelCount: panels.length,
+            timestamp: new Date().toISOString(),
+          },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
+
     configureContactPoint: {
-      description: "Create or update a Discord webhook contact point in Grafana",
+      description:
+        "Create or update a Discord webhook contact point in Grafana",
       arguments: ConfigureContactPointArgs,
       execute: async (args, context) => {
         const { webhookUrl, name = "discord-alerts" } = args;
         if (!webhookUrl) throw new Error("webhookUrl is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
-        console.log(`[configureContactPoint] Setting up '${name}' contact point`);
+        console.log(
+          `[configureContactPoint] Setting up '${name}' contact point`,
+        );
 
         const contactPoint = {
           name,
@@ -242,8 +398,16 @@ export const model = {
           disableResolveMessage: false,
         };
 
-        const result = await grafanaApiPost(sshHost, sshUser, "/api/v1/provisioning/contact-points", contactPoint);
-        console.log(`[configureContactPoint] Contact point '${name}' configured (uid: ${result.uid || "ok"})`);
+        const result = await grafanaApiPost(
+          conn,
+          "/api/v1/provisioning/contact-points",
+          contactPoint,
+        );
+        console.log(
+          `[configureContactPoint] Contact point '${name}' configured (uid: ${
+            result.uid || "ok"
+          })`,
+        );
 
         const handle = await context.writeResource("alert", `cp-${name}`, {
           title: name,
@@ -255,13 +419,16 @@ export const model = {
     },
 
     configureNotificationPolicy: {
-      description: "Set the default notification policy to route to a contact point",
+      description:
+        "Set the default notification policy to route to a contact point",
       arguments: ConfigureNotificationPolicyArgs,
       execute: async (args, context) => {
         const { contactPointName = "discord-alerts" } = args;
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
-        console.log(`[configureNotificationPolicy] Setting default receiver to '${contactPointName}'`);
+        console.log(
+          `[configureNotificationPolicy] Setting default receiver to '${contactPointName}'`,
+        );
 
         const policy = {
           receiver: contactPointName,
@@ -271,13 +438,19 @@ export const model = {
           repeat_interval: "4h",
         };
 
-        await grafanaApiPut(sshHost, sshUser, "/api/v1/provisioning/policies", policy);
-        console.log(`[configureNotificationPolicy] Notification policy updated`);
+        await grafanaApiPut(conn, "/api/v1/provisioning/policies", policy);
+        console.log(
+          `[configureNotificationPolicy] Notification policy updated`,
+        );
 
-        const handle = await context.writeResource("alert", "notification-policy", {
-          title: `policy -> ${contactPointName}`,
-          timestamp: new Date().toISOString(),
-        });
+        const handle = await context.writeResource(
+          "alert",
+          "notification-policy",
+          {
+            title: `policy -> ${contactPointName}`,
+            timestamp: new Date().toISOString(),
+          },
+        );
         return { dataHandles: [handle] };
       },
     },
@@ -288,7 +461,7 @@ export const model = {
       execute: async (args, context) => {
         const { ruleFile } = args;
         if (!ruleFile) throw new Error("ruleFile is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
         const filePath = `${context.repoDir}/${ruleFile}`;
         console.log(`[pushAlertRule] Reading ${filePath}`);
@@ -302,27 +475,40 @@ export const model = {
         // @ts-ignore - Deno API
         await Deno.writeTextFile(tmpFile, raw);
         console.log(`[pushAlertRule] Pushing alert rule '${rule.title}'`);
-        const result = await grafanaApiPostFile(sshHost, sshUser, "/api/v1/provisioning/alert-rules", tmpFile);
+        const result = await grafanaApiPostFile(
+          conn,
+          "/api/v1/provisioning/alert-rules",
+          tmpFile,
+        );
         // @ts-ignore - Deno API
-        try { await Deno.remove(tmpFile); } catch (_e) { /* ignore */ }
-        console.log(`[pushAlertRule] Alert rule pushed (uid: ${result.uid || "ok"})`);
+        try {
+          await Deno.remove(tmpFile);
+        } catch (_e) { /* ignore */ }
+        console.log(
+          `[pushAlertRule] Alert rule pushed (uid: ${result.uid || "ok"})`,
+        );
 
-        const handle = await context.writeResource("alert", rule.title || "unknown", {
-          title: rule.title || "unknown",
-          uid: result.uid,
-          timestamp: new Date().toISOString(),
-        });
+        const handle = await context.writeResource(
+          "alert",
+          rule.title || "unknown",
+          {
+            title: rule.title || "unknown",
+            uid: result.uid,
+            timestamp: new Date().toISOString(),
+          },
+        );
         return { dataHandles: [handle] };
       },
     },
 
     createAnnotation: {
-      description: "Create a Grafana annotation (global or scoped to a dashboard)",
+      description:
+        "Create a Grafana annotation (global or scoped to a dashboard)",
       arguments: CreateAnnotationArgs,
       execute: async (args, context) => {
         const { tags: tagsStr, text, dashboardUid } = args;
         if (!text) throw new Error("text is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
         const tags = tagsStr ? JSON.parse(tagsStr) : [];
         const annotation = {
@@ -333,22 +519,37 @@ export const model = {
 
         if (dashboardUid) {
           // Look up dashboard ID from UID
-          const dashResult = await grafanaApiGet(sshHost, sshUser, `/api/dashboards/uid/${dashboardUid}`);
+          const dashResult = await grafanaApiGet(
+            conn,
+            `/api/dashboards/uid/${dashboardUid}`,
+          );
           if (dashResult.dashboard) {
             annotation.dashboardId = dashResult.dashboard.id;
           }
         }
 
-        console.log(`[createAnnotation] Creating annotation: "${text}" tags=${JSON.stringify(tags)}`);
-        const result = await grafanaApiPost(sshHost, sshUser, "/api/annotations", annotation);
+        console.log(
+          `[createAnnotation] Creating annotation: "${text}" tags=${
+            JSON.stringify(tags)
+          }`,
+        );
+        const result = await grafanaApiPost(
+          conn,
+          "/api/annotations",
+          annotation,
+        );
         console.log(`[createAnnotation] Annotation created (id: ${result.id})`);
 
-        const handle = await context.writeResource("annotation", `ann-${Date.now()}`, {
-          id: result.id,
-          tags: JSON.stringify(tags),
-          text,
-          timestamp: new Date().toISOString(),
-        });
+        const handle = await context.writeResource(
+          "annotation",
+          `ann-${Date.now()}`,
+          {
+            id: result.id,
+            tags: JSON.stringify(tags),
+            text,
+            timestamp: new Date().toISOString(),
+          },
+        );
         return { dataHandles: [handle] };
       },
     },
@@ -360,19 +561,23 @@ export const model = {
         const { query, start, end, step = "2m" } = args;
         if (!query) throw new Error("query is required");
         if (!start) throw new Error("start is required");
-        const { sshHost, sshUser = "keeb" } = context.globalArgs;
+        const conn = context.globalArgs;
 
         // Discover Prometheus datasource ID
         console.log(`[queryMetrics] Discovering Prometheus datasource...`);
-        const datasources = await grafanaApiGet(sshHost, sshUser, "/api/datasources");
-        const promDs = datasources.find(ds => ds.type === "prometheus");
-        if (!promDs) throw new Error("No Prometheus datasource found in Grafana");
-        console.log(`[queryMetrics] Using datasource '${promDs.name}' (id: ${promDs.id})`);
+        const datasources = await grafanaApiGet(conn, "/api/datasources");
+        const promDs = datasources.find((ds) => ds.type === "prometheus");
+        if (!promDs) {
+          throw new Error("No Prometheus datasource found in Grafana");
+        }
+        console.log(
+          `[queryMetrics] Using datasource '${promDs.name}' (id: ${promDs.id})`,
+        );
 
         // Parse start time — relative (e.g. "24h", "7d") or absolute
         const nowSec = Math.floor(Date.now() / 1000);
-        var startSec;
-        var endSec;
+        let startSec;
+        let endSec;
 
         const relMatch = start.match(/^(\d+)([smhd])$/);
         if (relMatch) {
@@ -399,29 +604,43 @@ export const model = {
         }
 
         console.log(`[queryMetrics] Query: ${query}`);
-        console.log(`[queryMetrics] Range: ${new Date(startSec * 1000).toISOString()} → ${new Date(endSec * 1000).toISOString()} step=${step}`);
+        console.log(
+          `[queryMetrics] Range: ${new Date(startSec * 1000).toISOString()} → ${
+            new Date(endSec * 1000).toISOString()
+          } step=${step}`,
+        );
 
         // Query via datasource proxy — use GET with URL-encoded params to avoid shell escaping PromQL
         const encodedQuery = encodeURIComponent(query);
-        const path = `/api/datasources/proxy/${promDs.id}/api/v1/query_range?query=${encodedQuery}&start=${startSec}&end=${endSec}&step=${step}`;
-        const response = await grafanaApiGet(sshHost, sshUser, path);
+        const path =
+          `/api/datasources/proxy/${promDs.id}/api/v1/query_range?query=${encodedQuery}&start=${startSec}&end=${endSec}&step=${step}`;
+        const response = await grafanaApiGet(conn, path);
 
         if (response.status !== "success") {
-          throw new Error(`Prometheus query failed: ${response.error || JSON.stringify(response)}`);
+          throw new Error(
+            `Prometheus query failed: ${
+              response.error || JSON.stringify(response)
+            }`,
+          );
         }
 
         const resultType = response.data.resultType || "unknown";
         const series = response.data.result || [];
-        console.log(`[queryMetrics] Result type: ${resultType}, series count: ${series.length}`);
+        console.log(
+          `[queryMetrics] Result type: ${resultType}, series count: ${series.length}`,
+        );
 
         // Log each series
         for (const s of series) {
           const labels = s.metric || {};
-          const labelStr = Object.entries(labels).map(([k, v]) => `${k}="${v}"`).join(", ");
+          const labelStr = Object.entries(labels).map(([k, v]) => `${k}="${v}"`)
+            .join(", ");
           const values = s.values || [];
-          const nonZero = values.filter(v => parseFloat(v[1]) > 0);
+          const nonZero = values.filter((v) => parseFloat(v[1]) > 0);
 
-          console.log(`\n  Series: {${labelStr}} (${values.length} samples, ${nonZero.length} non-zero)`);
+          console.log(
+            `\n  Series: {${labelStr}} (${values.length} samples, ${nonZero.length} non-zero)`,
+          );
 
           if (nonZero.length > 0 && nonZero.length <= 50) {
             for (const v of nonZero) {
@@ -434,7 +653,9 @@ export const model = {
               const ts = new Date(v[0] * 1000).toISOString();
               console.log(`    ${ts}  ${v[1]}`);
             }
-            console.log(`    ... (${nonZero.length - 10} more non-zero samples)`);
+            console.log(
+              `    ... (${nonZero.length - 10} more non-zero samples)`,
+            );
             for (const v of nonZero.slice(-5)) {
               const ts = new Date(v[0] * 1000).toISOString();
               console.log(`    ${ts}  ${v[1]}`);
@@ -444,13 +665,17 @@ export const model = {
 
         console.log(`\n[queryMetrics] Done — ${series.length} series returned`);
 
-        const handle = await context.writeResource("queryResult", `query-${Date.now()}`, {
-          query,
-          resultType,
-          results: JSON.stringify(series),
-          seriesCount: series.length,
-          timestamp: new Date().toISOString(),
-        });
+        const handle = await context.writeResource(
+          "queryResult",
+          `query-${Date.now()}`,
+          {
+            query,
+            resultType,
+            results: JSON.stringify(series),
+            seriesCount: series.length,
+            timestamp: new Date().toISOString(),
+          },
+        );
         return { dataHandles: [handle] };
       },
     },

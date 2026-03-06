@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@keeb/grafana"
-version: "2026.03.02.3"
+version: "2026.03.05.1"
 description: "Grafana dashboard and alert management via API (https://github.com/keeb/swamp-grafana)"
 repository: https://github.com/keeb/swamp-grafana
 labels:
@@ -10,5 +10,3 @@ labels:
   - observability
 models:
   - grafana_instance.ts
-dependencies:
-  - "@keeb/ssh"
