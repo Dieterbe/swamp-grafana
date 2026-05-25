@@ -32,6 +32,32 @@ None — dashboard and alert deployment workflows are defined in the consuming p
 swamp extension pull @keeb/grafana
 ```
 
+## Example
+
+Push a dashboard JSON file and create a deploy annotation:
+
+```yaml
+models:
+  - name: grafana
+    type: "@keeb/grafana/instance"
+    globalArguments:
+      grafanaUrl: "http://grafana.local:3000"
+      apiKey: "${vault.grafana.apiKey}"
+
+jobs:
+  - name: push-and-annotate
+    steps:
+      - model: grafana
+        method: pushDashboard
+        inputs:
+          dashboardFile: "dashboards/hosts.json"
+      - model: grafana
+        method: createAnnotation
+        inputs:
+          text: "deploy ${env.GIT_SHA}"
+          tags: '["deploy"]'
+```
+
 ## License
 
 MIT

@@ -1,3 +1,8 @@
+/**
+ * @keeb/grafana/instance model — manage dashboards, alert rules, contact
+ * points, notification policies, annotations, and Prometheus queries against
+ * a Grafana HTTP API endpoint.
+ */
 import { z } from "npm:zod@4";
 import {
   grafanaApiGet,
@@ -120,7 +125,14 @@ const QueryResultSchema = z.object({
   timestamp: z.string(),
 });
 
-export const model = {
+/** Swamp model definition for `@keeb/grafana/instance`. */
+export const model: {
+  type: string;
+  version: string;
+  resources: Record<string, unknown>;
+  globalArguments: typeof GlobalArgs;
+  methods: Record<string, unknown>;
+} = {
   type: "@keeb/grafana/instance",
   version: "2026.03.05.1",
   resources: {
