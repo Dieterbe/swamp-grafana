@@ -10,6 +10,7 @@ import {
   grafanaApiPostFile,
   grafanaApiPut,
 } from "./lib/grafana.ts";
+import { dashboardPushPayload } from "./lib/dashboard.ts";
 
 const GlobalArgs = z.object({
   grafanaUrl: z.string().describe(
@@ -124,6 +125,12 @@ const QueryResultSchema = z.object({
   seriesCount: z.number(),
   timestamp: z.string(),
 });
+
+function dashboardFolderUid(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const folderUid = (value as Record<string, unknown>).folderUid;
+  return typeof folderUid === "string" ? folderUid : undefined;
+}
 
 /** Swamp model definition for `@keeb/grafana/instance`. */
 export const model: {
@@ -251,15 +258,32 @@ export const model: {
         // @ts-ignore - Deno API
         const raw = await Deno.readTextFile(filePath);
         const dashboardJson = JSON.parse(raw);
+        if (!dashboardJson.uid) throw new Error("Dashboard uid is required");
 
-        // Ensure id is null so Grafana resolves by UID (create-or-update)
-        dashboardJson.id = null;
+        // Grafana moves an updated dashboard to General when folderUid is
+        // omitted. Preserve the folder returned by search, including for
+        // file-provisioned dashboards with allowUiUpdates enabled.
+        const dashboards = await grafanaApiGet(
+          conn,
+          "/api/search?type=dash-db",
+        );
+        const existing = Array.isArray(dashboards)
+          ? dashboards.find((item) => item?.uid === dashboardJson.uid)
+          : undefined;
+        const existingFolderUid = dashboardFolderUid(existing);
+        if (existing) {
+          console.log(
+            `[pushDashboard] Preserving folder uid=${
+              existingFolderUid || "general"
+            }`,
+          );
+        }
 
         // Write wrapped payload to a temp file
-        const payload = JSON.stringify({
-          dashboard: dashboardJson,
-          overwrite: true,
-        });
+        const payload = JSON.stringify(dashboardPushPayload(
+          dashboardJson,
+          existing ? { folderUid: existingFolderUid ?? "" } : undefined,
+        ));
         const tmpPath = `/tmp/grafana-dash-${Date.now()}.json`;
         // @ts-ignore - Deno API
         await Deno.writeTextFile(tmpPath, payload);
@@ -275,6 +299,30 @@ export const model: {
           );
           console.log(
             `[pushDashboard] Result: status=${result.status}, uid=${result.uid}`,
+          );
+
+          const saved = await grafanaApiGet(
+            conn,
+            `/api/dashboards/uid/${encodeURIComponent(dashboardJson.uid)}`,
+          );
+          if (!saved?.dashboard) {
+            throw new Error(
+              "Dashboard update verification returned no dashboard",
+            );
+          }
+          if (
+            existing && dashboardFolderUid(saved.meta) !== existingFolderUid
+          ) {
+            throw new Error(
+              `Dashboard folder changed from ${
+                existingFolderUid || "general"
+              } to ${dashboardFolderUid(saved.meta) || "general"}`,
+            );
+          }
+          console.log(
+            `[pushDashboard] Verified uid=${dashboardJson.uid} folder=${
+              existingFolderUid || "general"
+            }`,
           );
 
           const handle = await context.writeResource(

@@ -58,6 +58,10 @@ jobs:
           tags: '["deploy"]'
 ```
 
+When updating an existing dashboard, `pushDashboard` preserves its current
+Grafana folder. This is required for dashboards managed by file provisioning:
+omitting `folderUid` moves them to General and can change inherited access.
+
 ## License
 
 MIT
